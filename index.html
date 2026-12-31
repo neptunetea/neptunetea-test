@@ -13,6 +13,7 @@ main{box-sizing:border-box;max-width:520px;min-height:100vh;margin:auto;padding:
 [hidden]{display:none!important}
 header{display:flex;justify-content:space-between;border-bottom:1px solid;padding-bottom:8px;text-transform:uppercase;letter-spacing:.12em;font-size:12px}
 #kaart{height:48vh;border:1px solid;margin-top:10px}
+.leaflet-container{background:#f7f3ec;font:inherit}
 .leaflet-tile-pane{filter:grayscale(1) contrast(.85) brightness(1.08)}
 button{width:100%;margin-top:10px;padding:12px;font:inherit;text-transform:uppercase;letter-spacing:.1em;font-size:12px;background:none;color:inherit;border:1px solid}
 #status{font-size:12px;opacity:.7}
@@ -35,6 +36,7 @@ footer{margin-top:24px;font-size:11px;opacity:.55}
 <header><span>Gebouwen rond jou</span><span id="nauw"></span></header>
 <button id="volg">Zoek rond mijn locatie</button>
 <div id="kaart"></div>
+<p style="margin:6px 0 0;font-size:11px;opacity:.6">fig. 1 — tik op het gebouw dat je ziet</p>
 <p id="status">Even geduld…</p>
 <ol id="lijst"></ol>
 <footer>Tik op de kaart of op de lijst.<br>Bronnen: Inventaris Onroerend Erfgoed, Stad Gent, Wikidata, OpenStreetMap. Kaart © OpenStreetMap.</footer>
@@ -48,8 +50,11 @@ footer{margin-top:24px;font-size:11px;opacity:.55}
 <script src="https://unpkg.com/proj4@2.11.0/dist/proj4.js"></script>
 <script>
 const $=id=>document.getElementById(id), zeg=t=>$('status').textContent=t;
-const map=L.map('kaart').setView([51.0543,3.7250],16);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const map=L.map('kaart').setView([51.0543,3.7250],18);
+const tegels=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:20,maxNativeZoom:19,attribution:'© OpenStreetMap'});
+L.control.scale({imperial:false}).addTo(map);
+map.attributionControl.addAttribution('© OpenStreetMap');
+const plan=L.layerGroup().addTo(map);
 const laag=L.layerGroup().addTo(map);
 let beurt=0;
 async function haal(lat,lon){
@@ -122,25 +127,73 @@ function metGent(data,gent){
   }
   return data;
 }
+// grondoppervlak in m² van een omtrek (benadering voor kleine vlakken)
+function oppervlak(g){
+  if(!g||g.length<4)return 0;
+  const k=111320,c=Math.cos(g[0].lat*Math.PI/180);let som=0;
+  for(let i=0;i<g.length-1;i++){const a=g[i],b=g[i+1];
+    som+=(a.lon-g[0].lon)*k*c*(b.lat-g[0].lat)*k-(b.lon-g[0].lon)*k*c*(a.lat-g[0].lat)*k}
+  return Math.round(Math.abs(som)/2);
+}
 async function haalOSM(p){
-  const q=`[out:json][timeout:15];way(around:12,${p.lat},${p.lng})[building];out tags center;`;
+  const q=`[out:json][timeout:15];way(around:12,${p.lat},${p.lng})[building];out tags geom;`;
   const j=await json('https://overpass-api.de/api/interpreter?data='+encodeURIComponent(q));
-  const e=j.elements.sort((a,b)=>p.distanceTo([a.center.lat,a.center.lon])-p.distanceTo([b.center.lat,b.center.lon]))[0];
+  const midden=g=>[g.reduce((s,n)=>s+n.lat,0)/g.length,g.reduce((s,n)=>s+n.lon,0)/g.length];
+  const e=j.elements.filter(x=>x.geometry).sort((a,b)=>p.distanceTo(midden(a.geometry))-p.distanceTo(midden(b.geometry)))[0];
   if(!e)return null;
-  const t=e.tags,adres=[t['addr:street'],t['addr:housenumber']].filter(Boolean).join(' ');
-  return{naam:t.name||adres||'Gebouw',rijen:[['adres',adres],['bouwjaar',t.start_date],['architect',t.architect],['stijl',t['building:architecture']],
-    ['verdiepingen',t['building:levels']],['hoogte (m)',t.height],['soort',t.building!=='yes'?t.building:'']].filter(x=>x[1])};
+  return osmFiche(e);
+}
+function osmFiche(e){
+  const t=e.tags,adres=[t['addr:street'],t['addr:housenumber']].filter(Boolean).join(' '),m2=oppervlak(e.geometry);
+  const g=e.geometry,ll=[g.reduce((s,n)=>s+n.lat,0)/g.length,g.reduce((s,n)=>s+n.lon,0)/g.length];
+  return{ll,naam:t.name||adres||'Gebouw',rijen:[['adres',adres],['bouwjaar',t.start_date],['architect',t.architect],['stijl',t['building:architecture']],
+    ['grondoppervlak',m2?'ca. '+m2+' m²':''],['verdiepingen',t['building:levels']],['hoogte (m)',t.height],['soort',t.building!=='yes'?t.building:'']].filter(x=>x[1])};
+}
+async function haalPlan(lat,lon){
+  const q=`[out:json][timeout:20];(way(around:90,${lat},${lon})[building];way(around:90,${lat},${lon})[highway][name];);out tags geom;`;
+  return(await json('https://overpass-api.de/api/interpreter?data='+encodeURIComponent(q))).elements.filter(e=>e.geometry);
+}
+function binnen(punt,g){
+  const[y,x]=punt;let in_=false;
+  for(let i=0,j=g.length-1;i<g.length;j=i++){const a=g[i],b=g[j];
+    if((a.lat>y)!==(b.lat>y)&&x<(b.lon-a.lon)*(y-a.lat)/(b.lat-a.lat)+a.lon)in_=!in_}
+  return in_;
+}
+// tekent gebouwen als bouwplan, met straatnamen
+function tekenPlan(wegen,erfgoed){
+  plan.clearLayers();
+  const straten=new Set();
+  for(const e of wegen){
+    const pts=e.geometry.map(n=>[n.lat,n.lon]);
+    if(e.tags.building){
+      const pand=erfgoed.find(d=>binnen(d.ll,e.geometry));
+      L.polygon(pts,{color:'#2a2521',weight:pand?2:1,fillColor:'#a4492a',fillOpacity:pand?.22:0.02}).addTo(plan).on('click',ev=>{
+        L.DomEvent.stopPropagation(ev);fiche(pand||osmFiche(e));
+      });
+    }else if(!straten.has(e.tags.name)&&e.geometry.length>1){
+      straten.add(e.tags.name);
+      const i=Math.floor((e.geometry.length-1)/2),a=e.geometry[i],b=e.geometry[i+1];
+      let hoek=-Math.atan2(b.lat-a.lat,(b.lon-a.lon)*Math.cos(a.lat*Math.PI/180))*180/Math.PI;
+      if(hoek>90)hoek-=180;if(hoek<-90)hoek+=180;
+      const el=document.createElement('div');el.textContent=e.tags.name;
+      el.style.cssText='position:absolute;transform:translate(-50%,-50%) rotate('+hoek+'deg);white-space:nowrap;text-transform:uppercase;letter-spacing:.14em;font-size:10px';
+      L.marker([(a.lat+b.lat)/2,(a.lon+b.lon)/2],{interactive:false,icon:L.divIcon({className:'',html:el,iconSize:[0,0]})}).addTo(plan);
+    }
+  }
 }
 async function toon(plek,open){
   const hier=L.latLng(plek),nr=++beurt;
   laag.clearLayers();$('lijst').replaceChildren();$('fiche').replaceChildren();
   L.circle(hier,{radius:20,dashArray:'4',color:'#000',weight:1}).addTo(laag);
   zeg('Bronnen raadplegen…');
-  const[oe,wd,osm,sg]=await Promise.allSettled([haalOE(hier.lat,hier.lng),haal(hier.lat,hier.lng),open?haalOSM(hier):null,haalGent(hier.lat,hier.lng)]);
+  const[oe,wd,osm,sg,kaart]=await Promise.allSettled([haalOE(hier.lat,hier.lng),haal(hier.lat,hier.lng),open?haalOSM(hier):null,haalGent(hier.lat,hier.lng),haalPlan(hier.lat,hier.lng)]);
   if(nr!==beurt)return;
-  const mis=[['Inventaris',oe],['Wikidata',wd],['OpenStreetMap',osm],['Stad Gent',sg]].filter(x=>x[1].status==='rejected').map(x=>x[0]+': '+x[1].reason.message);
+  const mis=[['Inventaris',oe],['Wikidata',wd],['OpenStreetMap',osm],['Stad Gent',sg],['Bouwplan',kaart]].filter(x=>x[1].status==='rejected').map(x=>x[0]+': '+x[1].reason.message);
   const data=metGent(voegSamen(oe.value||[],wd.value||[]),sg.value||[]);
   const dicht=data.map(d=>({...d,m:hier.distanceTo(d.ll)})).sort((a,b)=>a.m-b.m).slice(0,10);
+  // lukt het bouwplan niet, dan de gewone kaart
+  if(kaart.value){tegels.remove();tekenPlan(kaart.value,data)}else{plan.clearLayers();tegels.addTo(map)}
+  L.circleMarker(hier,{radius:4,color:'#2a2521',fillOpacity:1,interactive:false}).addTo(laag);
   dicht.forEach((d,i)=>{
     L.marker(d.ll,{icon:L.divIcon({className:'',html:'<div style="width:24px;height:24px;border:1px solid #000;border-radius:50%;background:#fff;text-align:center;line-height:24px">'+(i+1)+'</div>',iconSize:[26,26]})}).addTo(laag).on('click',()=>fiche(d));
     const li=document.createElement('li');
@@ -186,7 +239,7 @@ async function fiche(d){
     const rij={};for(const[k,v]of[...(extra||[]),...d.rijen])if(k!=='type')rij[k]=v;
     const h=document.createElement('h2'),dl=document.createElement('dl'),p=document.createElement('p');
     h.textContent=d.naam;
-    for(const k of['adres','bouwjaar','stijl','architect','soort']){if(!rij[k])continue;const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=rij[k];dl.append(dt,dd)}
+    for(const k of['adres','bouwjaar','stijl','architect','grondoppervlak','soort']){if(!rij[k])continue;const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=rij[k];dl.append(dt,dd)}
     p.textContent=verhaal;
     const kop=document.createElement('header');kop.style.marginTop='14px';
     for(const t of[d.id?'Nr. '+d.id:'Gebouw','Gent']){const x=document.createElement('span');x.textContent=t;kop.append(x)}
@@ -198,7 +251,7 @@ async function fiche(d){
   const[fi,osm]=await Promise.allSettled([json(uri,{headers:{Accept:'application/json'}}),haalOSM(L.latLng(d.ll))]);
   if(nr!==gekozen)return;
   const k=fi.value?kenmerken(fi.value):{rijen:[],verhaal:'Het verhaal kon niet geladen worden. Kijk bij de bron.'};
-  teken([...(osm.value?.rijen||[]).filter(x=>x[0]==='verdiepingen'||x[0]==='hoogte (m)'),...k.rijen],k.verhaal);
+  teken([...(osm.value?.rijen||[]).filter(x=>['grondoppervlak','verdiepingen','hoogte (m)'].includes(x[0])),...k.rijen],k.verhaal);
 }
 $('terug').onclick=()=>{gekozen++;$('detail').hidden=true;$('overzicht').hidden=false;map.invalidateSize()};
 map.on('click',e=>toon(e.latlng,true));
@@ -208,7 +261,7 @@ $('volg').onclick=()=>{
   navigator.geolocation.getCurrentPosition(p=>{
     ik=[p.coords.latitude,p.coords.longitude];
     $('nauw').textContent='±'+Math.round(p.coords.accuracy)+' m';
-    map.setView(ik,17);toon(ik,false);
+    map.setView(ik,18);toon(ik,false);
   },()=>zeg('Geen toegang tot je locatie. Sta dit toe, of tik op de kaart.'),{enableHighAccuracy:true,timeout:15000});
 };
 $('volg').click();
