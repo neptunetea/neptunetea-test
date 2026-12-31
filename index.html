@@ -154,7 +154,7 @@ function osmFiche(e){
     ['grondoppervlak',m2?'ca. '+m2+' m²':''],['verdiepingen',t['building:levels']],['hoogte (m)',t.height],['soort',t.building!=='yes'?t.building:'']].filter(x=>x[1])};
 }
 async function haalPlan(lat,lon){
-  const q=`[out:json][timeout:20];(way(around:90,${lat},${lon})[building];way(around:90,${lat},${lon})[highway][name];);out tags geom;`;
+  const q=`[out:json][timeout:20];(way(around:250,${lat},${lon})[building];way(around:250,${lat},${lon})[highway][name];);out tags geom;`;
   return(await json('https://overpass-api.de/api/interpreter?data='+encodeURIComponent(q))).elements.filter(e=>e.geometry);
 }
 function binnen(punt,g){
