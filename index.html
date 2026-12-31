@@ -56,7 +56,6 @@ footer{margin-top:24px;font-size:11px;opacity:.55}
 const $=id=>document.getElementById(id), zeg=t=>$('status').textContent=t;
 const map=L.map('kaart').setView([51.0543,3.7250],18);
 const tegels=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:20,maxNativeZoom:19,attribution:'© OpenStreetMap'});
-tegels.addTo(map);
 L.control.scale({imperial:false}).addTo(map);
 map.attributionControl.addAttribution('© OpenStreetMap');
 const plan=L.layerGroup().addTo(map);
@@ -197,7 +196,7 @@ async function toon(plek,open){
   const data=metGent(voegSamen(oe.value||[],wd.value||[]),sg.value||[]);
   const dicht=data.map(d=>({...d,m:hier.distanceTo(d.ll)})).sort((a,b)=>a.m-b.m).slice(0,10);
   // lukt het bouwplan niet, dan de gewone kaart
-  if(kaart.value){tegels.remove();tekenPlan(kaart.value,data)}else{plan.clearLayers();tegels.addTo(map)}
+ if(kaart.value){tekenPlan(kaart.value,data)}else{plan.clearLayers()}
   L.circleMarker(hier,{radius:4,color:'#2a2521',fillOpacity:1,interactive:false}).addTo(laag);
   dicht.forEach((d,i)=>{
     L.marker(d.ll,{icon:L.divIcon({className:'',html:'<div style="width:24px;height:24px;border:1px solid #000;border-radius:50%;background:#fff;text-align:center;line-height:24px">'+(i+1)+'</div>',iconSize:[26,26]})}).addTo(laag).on('click',()=>fiche(d));
