@@ -26,7 +26,7 @@ li{counter-increment:n;display:flex;gap:12px;padding:12px 0;border-top:1px solid
 li::before{content:counter(n);flex:none;width:22px;height:22px;line-height:22px;text-align:center;border:1px solid;border-radius:50%;font-size:12px}
 li span:last-child{margin-left:auto;opacity:.55;white-space:nowrap}
 h2{font-size:19px;line-height:1.35;margin:16px 0 4px}
-dl{display:grid;grid-template-columns:150px 1fr;margin:14px 0;border-bottom:1px solid #2a252133}
+dl{display:grid;grid-template-columns:100px 1fr;margin:14px 0;border-bottom:1px solid #2a252133}
 dt,dd{margin:0;padding:8px 0;border-top:1px solid #2a252133}
 dt{text-transform:uppercase;letter-spacing:.08em;font-size:11px;opacity:.55}
 dd{overflow-wrap:anywhere}
@@ -55,7 +55,7 @@ footer{margin-top:24px;font-size:11px;opacity:.55}
 <script>
 const $=id=>document.getElementById(id), zeg=t=>$('status').textContent=t;
 const map=L.map('kaart').setView([51.0543,3.7250],18);
-const tegels=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:20,maxNativeZoom:19,attribution:'© OpenStreetMap'});
+const tegels=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:20,maxNativeZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
 L.control.scale({imperial:false}).addTo(map);
 map.attributionControl.addAttribution('© OpenStreetMap');
 const plan=L.layerGroup().addTo(map);
@@ -153,10 +153,28 @@ function osmFiche(e){
   return{ll,naam:t.name||adres||'Gebouw',rijen:[['adres',adres],['bouwjaar',t.start_date],['architect',t.architect],['stijl',t['building:architecture']],
     ['grondoppervlak',m2?'ca. '+m2+' m²':''],['verdiepingen',t['building:levels']],['hoogte (m)',t.height],['soort',t.building!=='yes'?t.building:'']].filter(x=>x[1])};
 }
-async function haalPlan(lat,lon){
-  const q=`[out:json][timeout:20];(way(around:250,${lat},${lon})[building];way(around:250,${lat},${lon})[highway][name];);out tags geom;`;
-  return(await json('https://overpass-api.de/api/interpreter?data='+encodeURIComponent(q))).elements.filter(e=>e.geometry);
+// Bouwplan per zichtbaar kaartgebied laden; identieke verzoeken worden hergebruikt.
+let planGebied=[], planErfgoed=[], planAanvraag=0, planTimer;
+async function laadZichtbaarPlan(){
+  if(map.getZoom()<15){plan.clearLayers();return}
+  const b=map.getBounds(),z=b.getSouth(),w=b.getWest(),n=b.getNorth(),e=b.getEast();
+  const bbox=`${z},${w},${n},${e}`;
+  const q=`[out:json][timeout:25];(way(${bbox})[building];way(${bbox})[highway][name];);out tags geom;`;
+  const nr=++planAanvraag;
+  try{
+    const j=await json('https://overpass-api.de/api/interpreter?data='+encodeURIComponent(q));
+    if(nr!==planAanvraag)return;
+    planGebied=(j.elements||[]).filter(x=>x.geometry);
+    tekenPlan(planGebied,planErfgoed);
+  }catch(err){
+    if(nr===planAanvraag)console.warn('Bouwplan voor dit kaartgebied kon niet worden geladen:',err);
+  }
 }
+function planBijKaartbeweging(){
+  clearTimeout(planTimer);
+  planTimer=setTimeout(laadZichtbaarPlan,450);
+}
+map.on('moveend',planBijKaartbeweging);
 function binnen(punt,g){
   const[y,x]=punt;let in_=false;
   for(let i=0,j=g.length-1;i<g.length;j=i++){const a=g[i],b=g[j];
@@ -190,13 +208,14 @@ async function toon(plek,open){
   laag.clearLayers();$('lijst').replaceChildren();$('fiche').replaceChildren();
   L.circle(hier,{radius:20,dashArray:'4',color:'#000',weight:1}).addTo(laag);
   zeg('Bronnen raadplegen…');
-  const[oe,wd,osm,sg,kaart]=await Promise.allSettled([haalOE(hier.lat,hier.lng),haal(hier.lat,hier.lng),open?haalOSM(hier):null,haalGent(hier.lat,hier.lng),haalPlan(hier.lat,hier.lng)]);
+  const[oe,wd,osm,sg]=await Promise.allSettled([haalOE(hier.lat,hier.lng),haal(hier.lat,hier.lng),open?haalOSM(hier):null,haalGent(hier.lat,hier.lng)]);
   if(nr!==beurt)return;
-  const mis=[['Inventaris',oe],['Wikidata',wd],['OpenStreetMap',osm],['Stad Gent',sg],['Bouwplan',kaart]].filter(x=>x[1].status==='rejected').map(x=>x[0]+': '+x[1].reason.message);
+  const mis=[['Inventaris',oe],['Wikidata',wd],['OpenStreetMap',osm],['Stad Gent',sg]].filter(x=>x[1].status==='rejected').map(x=>x[0]+': '+x[1].reason.message);
   const data=metGent(voegSamen(oe.value||[],wd.value||[]),sg.value||[]);
   const dicht=data.map(d=>({...d,m:hier.distanceTo(d.ll)})).sort((a,b)=>a.m-b.m).slice(0,10);
-  // lukt het bouwplan niet, dan de gewone kaart
- if(kaart.value){tekenPlan(kaart.value,data)}else{plan.clearLayers()}
+  // Houd de gewone kaart zichtbaar; teken het bouwplan voor het huidige kaartgebied.
+  planErfgoed=data;
+  if(planGebied.length)tekenPlan(planGebied,data);
   L.circleMarker(hier,{radius:4,color:'#2a2521',fillOpacity:1,interactive:false}).addTo(laag);
   dicht.forEach((d,i)=>{
     L.marker(d.ll,{icon:L.divIcon({className:'',html:'<div style="width:24px;height:24px;border:1px solid #000;border-radius:50%;background:#fff;text-align:center;line-height:24px">'+(i+1)+'</div>',iconSize:[26,26]})}).addTo(laag).on('click',()=>fiche(d));
@@ -268,6 +287,7 @@ $('volg').onclick=()=>{
     map.setView(ik,18);toon(ik,false);
   },()=>zeg('Geen toegang tot je locatie. Sta dit toe, of tik op de kaart.'),{enableHighAccuracy:true,timeout:15000});
 };
+laadZichtbaarPlan();
 $('volg').click();
 </script>
 </body>
